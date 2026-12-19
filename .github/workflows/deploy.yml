@@ -1,0 +1,48 @@
+name: deploy
+# Manual deploy of an image that CI already built and scanned. Prod requires reviewers on the GitHub Environment.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [dev, prod]
+        default: dev
+      image_tag:
+        description: "Image tag from CI, e.g. sha-1a2b3c4 or 1.2.3"
+        required: true
+
+permissions:
+  id-token: write # OIDC to Azure, no stored credentials
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }} # add "Required reviewers" on the prod environment
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+      - name: Init
+        working-directory: terraform
+        run: |
+          terraform init -input=false \
+            -backend-config="resource_group_name=${{ vars.TF_RG }}" \
+            -backend-config="storage_account_name=${{ vars.TF_STORAGE }}" \
+            -backend-config="container_name=${{ vars.TF_CONTAINER }}" \
+            -backend-config="key=sampleapp-${{ inputs.environment }}.tfstate"
+      - name: Plan
+        working-directory: terraform
+        run: |
+          terraform plan -input=false -out=tfplan \
+            -var="stage=${{ inputs.environment }}" \
+            -var="image=ghcr.io/${{ github.repository }}:${{ inputs.image_tag }}"
+      - name: Apply
+        working-directory: terraform
+        run: terraform apply -input=false tfplan
